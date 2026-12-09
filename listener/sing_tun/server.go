@@ -157,7 +157,11 @@ func New(options LC.Tun, tunnel C.Tunnel, additions ...inbound.Addition) (l *Lis
 	if options.FileDescriptor > 0 {
 		if tunnelName, err := getTunnelName(int32(options.FileDescriptor)); err == nil {
 			tunName = tunnelName // sing-tun must have the truth tun interface name even it from a fd
-			//forwarderBindInterface = true
+			// A NetworkExtension's own sockets bypass its tunnel, so on Apple platforms the
+			// system stack's forwarder must be bound to the utun, or its replies to the TUN
+			// peer can leave by another interface and system and mixed lose TCP. sing-box binds
+			// it on Darwin too. Other fd hosts (Android) keep it unbound, as upstream chose.
+			forwarderBindInterface = runtime.GOOS == "darwin" || runtime.GOOS == "ios"
 			log.Debugln("[TUN] use tun name %s for fd %d", tunnelName, options.FileDescriptor)
 		} else {
 			log.Warnln("[TUN] get tun name failed for fd %d, fallback to use tun interface name %s", options.FileDescriptor, tunName)
