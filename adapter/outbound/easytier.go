@@ -50,6 +50,7 @@ type EasyTier struct {
 	mu         sync.Mutex
 	host       *corehost.Host
 	instance   *corehost.Instance
+	startErr   error
 	unregister func()
 }
 
@@ -169,10 +170,59 @@ func NewEasyTier(option EasyTierOption) (*EasyTier, error) {
 	return outbound, nil
 }
 
-func (e *EasyTier) ensureStarted(ctx context.Context) error {
+func (e *EasyTier) MeshLogin(context.Context) (string, error) {
+	return "", ErrMeshNoLogin
+}
+
+func (e *EasyTier) MeshStatus(ctx context.Context) MeshStatus {
+	e.mu.Lock()
+	instance, err := e.instance, e.startErr
+	e.mu.Unlock()
+	if err != nil {
+		return meshFailed(err)
+	}
+	status := MeshStatus{State: MeshStarting}
+	if instance == nil || instance.State() != corehost.StateRunning {
+		return status
+	}
+	info, err := instance.ShowNodeInfo(ctx)
+	if err != nil {
+		return status
+	}
+	address := easyTierAddress(info.GetIpv4Addr())
+	if address == "" {
+		return status
+	}
+	status.State = MeshOnline
+	status.Addresses = []string{address}
+	if routes, err := instance.ListRoute(ctx); err == nil {
+		for _, route := range routes {
+			if route != nil {
+				status.PeerCount++
+			}
+		}
+	}
+	return status
+}
+
+func easyTierAddress(text string) string {
+	if prefix, err := netip.ParsePrefix(text); err == nil {
+		return prefix.String()
+	}
+	if address, err := netip.ParseAddr(text); err == nil {
+		return hostPrefix(address)
+	}
+	return ""
+}
+
+func (e *EasyTier) StartMesh() {
 	e.loopOnce.Do(func() {
 		go e.loop()
 	})
+}
+
+func (e *EasyTier) ensureStarted(ctx context.Context) error {
+	e.StartMesh()
 	for {
 		if err := e.ctx.Err(); err != nil {
 			return errEasyTierClosed
@@ -230,6 +280,9 @@ func (e *EasyTier) loop() {
 			return
 		}
 		err := e.init()
+		e.mu.Lock()
+		e.startErr = err
+		e.mu.Unlock()
 		if err != nil {
 			log.Warnln("[EasyTier](%s) start failed: %v; retry in %s", e.Name(), err, backoff)
 			_ = e.shutdown()

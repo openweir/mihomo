@@ -25,6 +25,7 @@ import (
 	"github.com/metacubex/tailscale/envknob"
 	"github.com/metacubex/tailscale/hostinfo"
 	"github.com/metacubex/tailscale/ipn"
+	"github.com/metacubex/tailscale/ipn/ipnstate"
 	"github.com/metacubex/tailscale/net/netmon"
 	"github.com/metacubex/tailscale/tailcfg"
 	"github.com/metacubex/tailscale/tsnet"
@@ -187,6 +188,85 @@ func NewTailscale(option TailscaleOption) (*Tailscale, error) {
 	outbound.dnsResolver = dns.NewResolverFromClient(dnsTransport)
 	outbound.unregisterDNSResolver = dns.RegisterTailscaleDnsClient(option.Name, dnsTransport)
 	return outbound, nil
+}
+
+func (t *Tailscale) StartMesh() {
+	go t.start()
+}
+
+func (t *Tailscale) MeshStatus(ctx context.Context) MeshStatus {
+	select {
+	case <-t.backendInitCh:
+		if t.backendInitErr != nil {
+			return meshFailed(t.backendInitErr)
+		}
+	default:
+		return MeshStatus{State: MeshStarting}
+	}
+	client, err := t.server.LocalClient()
+	if err != nil {
+		return meshFailed(err)
+	}
+	st, err := client.Status(ctx)
+	if err != nil {
+		return meshFailed(err)
+	}
+	return describeTailscale(st)
+}
+
+func describeTailscale(st *ipnstate.Status) MeshStatus {
+	status := MeshStatus{State: MeshStarting}
+	switch st.BackendState {
+	case ipn.NeedsLogin.String():
+		status.State, status.LoginURL = MeshNeedsLogin, st.AuthURL
+	case ipn.NeedsMachineAuth.String():
+		status.State = MeshWaiting
+	case ipn.Running.String():
+		status.State = MeshOnline
+	case ipn.Stopped.String():
+		status.State, status.Error = MeshFailed, "Tailscale stopped"
+	}
+	for _, address := range st.TailscaleIPs {
+		status.Addresses = append(status.Addresses, hostPrefix(address))
+	}
+	for _, peer := range st.Peer {
+		if peer.Online {
+			status.PeerCount++
+		}
+	}
+	if st.CurrentTailnet != nil {
+		status.NetworkName = st.CurrentTailnet.Name
+	}
+	return status
+}
+
+func (t *Tailscale) MeshLogin(ctx context.Context) (string, error) {
+	// start can outlast the caller's deadline, so it runs on its own.
+	t.StartMesh()
+	if err := t.waitBackendInitialized(ctx); err != nil {
+		return "", err
+	}
+	client, err := t.server.LocalClient()
+	if err != nil {
+		return "", err
+	}
+	if err := client.StartLoginInteractive(ctx); err != nil {
+		return "", err
+	}
+	for {
+		st, err := client.StatusWithoutPeers(ctx)
+		if err != nil {
+			return "", err
+		}
+		if st.AuthURL != "" {
+			return st.AuthURL, nil
+		}
+		select {
+		case <-ctx.Done():
+			return "", errors.New("Tailscale gave no login URL in time")
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
 }
 
 func (t *Tailscale) start() error {

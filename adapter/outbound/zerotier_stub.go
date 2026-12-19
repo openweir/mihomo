@@ -2,7 +2,10 @@
 
 package outbound
 
-import "fmt"
+import (
+	"context"
+	"errors"
+)
 
 type ZeroTier struct {
 	*Base
@@ -38,5 +41,17 @@ type ZeroTierOrbitOption struct {
 }
 
 func NewZeroTier(ZeroTierOption) (*ZeroTier, error) {
-	return nil, fmt.Errorf("ZeroTier support is disabled by \"no_zerotier\" build tag")
+	return nil, errZeroTierDisabled
+}
+
+var errZeroTierDisabled = errors.New("ZeroTier support is disabled by \"no_zerotier\" build tag")
+
+func (*ZeroTier) StartMesh() {}
+
+func (*ZeroTier) MeshStatus(context.Context) MeshStatus {
+	return meshFailed(errZeroTierDisabled)
+}
+
+func (*ZeroTier) MeshLogin(context.Context) (string, error) {
+	return "", errZeroTierDisabled
 }

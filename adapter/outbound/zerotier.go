@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -103,6 +104,7 @@ type ZeroTier struct {
 	authURL              string
 	loggedNetworkFailure string
 	configGeneration     uint64
+	meshStartErr         error
 }
 
 type ZeroTierOption struct {
@@ -445,6 +447,77 @@ func (r *zeroTierRuntime) close(device ipStack) error {
 	return nil
 }
 
+func (z *ZeroTier) StartMesh() {
+	go func() {
+		err := z.startAndRetry()
+		z.stateMu.Lock()
+		z.meshStartErr = err
+		z.stateMu.Unlock()
+	}()
+}
+
+func (z *ZeroTier) MeshLogin(context.Context) (string, error) {
+	z.stateMu.RLock()
+	defer z.stateMu.RUnlock()
+	if z.authURL == "" {
+		return "", ErrMeshNoLogin
+	}
+	return z.authURL, nil
+}
+
+type zeroTierSnapshot struct {
+	startErr   error
+	nodeID     string
+	config     ZT.NetworkConfigData
+	joined     bool
+	networkErr error
+	authURL    string
+	peers      []ZT.PeerStatus
+}
+
+func (z *ZeroTier) MeshStatus(context.Context) MeshStatus {
+	z.stateMu.RLock()
+	state := zeroTierSnapshot{startErr: z.meshStartErr, config: z.config, joined: z.tunDevice != nil, networkErr: z.networkErr, authURL: z.authURL}
+	var node *ZT.Node
+	if z.runtime != nil {
+		node = z.runtime.node
+	}
+	z.stateMu.RUnlock()
+	if node != nil {
+		state.nodeID = node.Address().String()
+		if state.joined && state.networkErr == nil && state.authURL == "" {
+			state.peers = node.Peers()
+		}
+	}
+	return describeZeroTier(state)
+}
+
+func describeZeroTier(state zeroTierSnapshot) MeshStatus {
+	status := MeshStatus{State: MeshStarting, NodeID: state.nodeID}
+	switch {
+	case state.startErr != nil && state.nodeID == "":
+		status.State, status.Error = MeshFailed, state.startErr.Error()
+	case state.authURL != "":
+		status.State, status.LoginURL = MeshNeedsLogin, state.authURL
+	case state.networkErr != nil && strings.Contains(state.networkErr.Error(), "access denied"):
+		status.State = MeshWaiting
+	case state.networkErr != nil:
+		status.State, status.Error = MeshFailed, state.networkErr.Error()
+	case state.joined:
+		status.State = MeshOnline
+		status.NetworkName = state.config.Name
+		for _, prefix := range state.config.Assigned {
+			status.Addresses = append(status.Addresses, prefix.String())
+		}
+		for _, peer := range state.peers {
+			if peer.Role == ZT.PeerRoleLeaf && len(peer.Paths) > 0 {
+				status.PeerCount++
+			}
+		}
+	}
+	return status
+}
+
 func (z *ZeroTier) start() error {
 	z.operationMu.Lock()
 	defer z.operationMu.Unlock()
@@ -598,11 +671,18 @@ func (z *ZeroTier) enqueueNetworkConfig(source *zeroTierRuntime, config ZT.Netwo
 	}
 }
 
-func (z *ZeroTier) ensureStarted(ctx context.Context) error {
+func (z *ZeroTier) startAndRetry() error {
 	if err := z.start(); err != nil {
 		return err
 	}
 	z.retryNetwork()
+	return nil
+}
+
+func (z *ZeroTier) ensureStarted(ctx context.Context) error {
+	if err := z.startAndRetry(); err != nil {
+		return err
+	}
 	for {
 		z.stateMu.RLock()
 		networkErr := z.networkErr

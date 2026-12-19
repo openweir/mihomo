@@ -2,7 +2,10 @@
 
 package outbound
 
-import "fmt"
+import (
+	"context"
+	"errors"
+)
 
 type EasyTier struct {
 	*Base
@@ -44,5 +47,17 @@ type EasyTierOption struct {
 }
 
 func NewEasyTier(EasyTierOption) (*EasyTier, error) {
-	return nil, fmt.Errorf("EasyTier support is disabled by \"no_easytier\" build tag")
+	return nil, errEasyTierDisabled
+}
+
+var errEasyTierDisabled = errors.New("EasyTier support is disabled by \"no_easytier\" build tag")
+
+func (*EasyTier) StartMesh() {}
+
+func (*EasyTier) MeshStatus(context.Context) MeshStatus {
+	return meshFailed(errEasyTierDisabled)
+}
+
+func (*EasyTier) MeshLogin(context.Context) (string, error) {
+	return "", errEasyTierDisabled
 }

@@ -187,6 +187,7 @@ func router(isDebug bool, secret string, dohServer string, cors Cors) *chi.Mux {
 		r.Get("/version", version)
 		r.Mount("/configs", configRouter(embedded))
 		r.Mount("/proxies", proxyRouter())
+		r.Mount("/mesh", meshRouter())
 		r.Mount("/group", groupRouter())
 		r.Mount("/rules", ruleRouter(embedded))
 		r.Mount("/connections", connectionRouter())
