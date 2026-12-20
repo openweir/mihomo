@@ -135,6 +135,35 @@ func (o *Hysteria2Option) bandwidth() (sendBPS, receiveBPS uint64) {
 	return utils.StringToBps(o.Up), utils.StringToBps(down)
 }
 
+type hysteriaObfsDialer struct {
+	C.Dialer
+}
+
+func (d hysteriaObfsDialer) ListenPacket(ctx context.Context, network, address string, rAddrPort netip.AddrPort) (net.PacketConn, error) {
+	pc, err := d.Dialer.ListenPacket(ctx, network, address, rAddrPort)
+	if err != nil {
+		return pc, err
+	}
+
+	// Match quic-go's internal/protocol buffer sizes before obfs hides the setters.
+	const bufferSize = 8 << 20
+	type readBufferSetter interface {
+		net.PacketConn
+		SetReadBuffer(int) error
+	}
+	type writeBufferSetter interface {
+		net.PacketConn
+		SetWriteBuffer(int) error
+	}
+	if c, ok := N.FindUpstream[readBufferSetter](pc, nil); ok {
+		_ = c.SetReadBuffer(bufferSize)
+	}
+	if c, ok := N.FindUpstream[writeBufferSetter](pc, nil); ok {
+		_ = c.SetWriteBuffer(bufferSize)
+	}
+	return pc, nil
+}
+
 func NewHysteria2(option Hysteria2Option) (*Hysteria2, error) {
 	addr := net.JoinHostPort(option.Server, strconv.Itoa(option.Port))
 	outbound := &Hysteria2{
@@ -169,6 +198,7 @@ func NewHysteria2(option Hysteria2Option) (*Hysteria2, error) {
 		default:
 			return nil, fmt.Errorf("unknown obfs type: %s", option.Obfs)
 		}
+		outbound.dialer = hysteriaObfsDialer{outbound.dialer}
 	}
 
 	serverName := option.Server

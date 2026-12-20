@@ -259,6 +259,9 @@ func NewHysteria(option HysteriaOption) (*Hysteria, error) {
 		echConfig: echConfig,
 	}
 	outbound.dialer = option.NewDialer(outbound.DialOptions())
+	if obfuscator != nil {
+		outbound.dialer = hysteriaObfsDialer{outbound.dialer}
+	}
 
 	return outbound, nil
 }
