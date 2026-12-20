@@ -181,26 +181,37 @@ func (e *EasyTier) MeshStatus(ctx context.Context) MeshStatus {
 	if err != nil {
 		return meshFailed(err)
 	}
-	status := MeshStatus{State: MeshStarting}
 	if instance == nil || instance.State() != corehost.StateRunning {
-		return status
+		return MeshStatus{State: MeshStarting}
 	}
 	info, err := instance.ShowNodeInfo(ctx)
 	if err != nil {
-		return status
+		return MeshStatus{State: MeshStarting}
 	}
 	address := easyTierAddress(info.GetIpv4Addr())
+	var routes []*corehost.Route
+	if address != "" {
+		routes, err = instance.ListRoute(ctx)
+		if err != nil {
+			routes = nil
+		}
+	}
+	return describeEasyTier(address, routes)
+}
+
+func describeEasyTier(address string, routes []*corehost.Route) MeshStatus {
+	status := MeshStatus{State: MeshStarting}
 	if address == "" {
 		return status
 	}
-	status.State = MeshOnline
 	status.Addresses = []string{address}
-	if routes, err := instance.ListRoute(ctx); err == nil {
-		for _, route := range routes {
-			if route != nil {
-				status.PeerCount++
-			}
+	for _, route := range routes {
+		if route != nil {
+			status.PeerCount++
 		}
+	}
+	if status.PeerCount > 0 {
+		status.State = MeshOnline
 	}
 	return status
 }
