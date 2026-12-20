@@ -28,6 +28,7 @@ import (
 
 const minHopInterval = 5
 const defaultHopInterval = 30
+const defaultHysteria2Down = "100 Mbps"
 
 type Hysteria2 struct {
 	*Base
@@ -126,6 +127,14 @@ func (h *Hysteria2) ProxyInfo() C.ProxyInfo {
 	return info
 }
 
+func (o *Hysteria2Option) bandwidth() (sendBPS, receiveBPS uint64) {
+	down := o.Down
+	if down == "" {
+		down = defaultHysteria2Down
+	}
+	return utils.StringToBps(o.Up), utils.StringToBps(down)
+}
+
 func NewHysteria2(option Hysteria2Option) (*Hysteria2, error) {
 	addr := net.JoinHostPort(option.Server, strconv.Itoa(option.Port))
 	outbound := &Hysteria2{
@@ -205,11 +214,12 @@ func NewHysteria2(option Hysteria2Option) (*Hysteria2, error) {
 		MaxConnectionReceiveWindow:     option.MaxConnectionReceiveWindow,
 	}
 
+	sendBPS, receiveBPS := option.bandwidth()
 	clientOptions := hysteria2.ClientOptions{
 		Context:            context.TODO(),
 		Logger:             log.SingLogger,
-		SendBPS:            utils.StringToBps(option.Up),
-		ReceiveBPS:         utils.StringToBps(option.Down),
+		SendBPS:            sendBPS,
+		ReceiveBPS:         receiveBPS,
 		SalamanderPassword: salamanderPassword,
 		GeckoPassword:      geckoPassword,
 		GeckoMinPacketSize: geckoMinPacketSize,
