@@ -1,10 +1,12 @@
 package socks
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
 	"net"
+	"time"
 
 	"github.com/metacubex/mihomo/adapter/inbound"
 	N "github.com/metacubex/mihomo/common/net"
@@ -19,6 +21,7 @@ import (
 	"github.com/metacubex/mihomo/transport/socks4"
 	"github.com/metacubex/mihomo/transport/socks5"
 
+	"github.com/metacubex/sing/common"
 	"github.com/metacubex/tls"
 )
 
@@ -66,6 +69,7 @@ func NewWithConfig(config LC.AuthServer, lc C.InboundListenConfig, tunnel C.Tunn
 	if err != nil {
 		return nil, err
 	}
+	l = inbound.CloseRemoteConns(l)
 
 	tlsConfig := &tls.Config{Time: ntp.Now}
 	var realityBuilder *reality.Builder
@@ -179,16 +183,67 @@ func HandleSocks4(conn net.Conn, tunnel C.Tunnel, store auth.AuthStore, addition
 
 func HandleSocks5(conn net.Conn, tunnel C.Tunnel, store auth.AuthStore, additions ...inbound.Addition) {
 	authenticator := store.Authenticator()
-	target, command, user, err := socks5.ServerHandshake(conn, authenticator)
+	var login *association
+	if authenticator != nil {
+		login = &association{}
+		authenticator = loginRecorder{Authenticator: authenticator, login: login}
+	}
+	hc := &handshakeConn{Conn: conn}
+	target, command, user, err := socks5.ServerHandshake(hc, authenticator)
 	if err != nil {
 		conn.Close()
 		return
 	}
 	if command == socks5.CmdUDPAssociate {
 		defer conn.Close()
+		if login != nil {
+			defer addAssociation(store, conn.RemoteAddr(), login)()
+			keepAliveAssociation(conn)
+		}
+		if _, err = conn.Write(hc.reply); err != nil {
+			return
+		}
 		io.Copy(io.Discard, conn)
+		return
+	}
+	if _, err = conn.Write(hc.reply); err != nil {
+		conn.Close()
 		return
 	}
 	additions = append(additions, inbound.WithInUser(user))
 	tunnel.HandleTCPConn(inbound.NewSocket(target, conn, C.SOCKS5, additions...))
+}
+
+// keepAliveAssociation ends the association of a client that vanished, before another device gets its address.
+// The keepalive package turns the probes off on Android.
+func keepAliveAssociation(conn net.Conn) {
+	if tcp, ok := common.Cast[*net.TCPConn](conn); ok {
+		_ = tcp.SetKeepAliveConfig(net.KeepAliveConfig{Enable: true, Idle: 30 * time.Second, Interval: 15 * time.Second, Count: 4})
+	}
+}
+
+// loginRecorder stores the last login it verified.
+type loginRecorder struct {
+	auth.Authenticator
+	login *association
+}
+
+func (r loginRecorder) Verify(user string, pass string) bool {
+	*r.login = association{user: user, pass: pass}
+	return r.Authenticator.Verify(user, pass)
+}
+
+// handshakeConn holds back the reply to the request: a client may send UDP packets as soon as it has the reply,
+// so its association must exist before. The handshake's other answers are two bytes long.
+type handshakeConn struct {
+	net.Conn
+	reply []byte
+}
+
+func (c *handshakeConn) Write(b []byte) (int, error) {
+	if len(b) > 2 {
+		c.reply = bytes.Clone(b)
+		return len(b), nil
+	}
+	return c.Conn.Write(b)
 }

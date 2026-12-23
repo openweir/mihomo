@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"strings"
 	"syscall"
 
 	"github.com/metacubex/mihomo/common/atomic"
 	"github.com/metacubex/mihomo/common/sockopt"
+	"github.com/metacubex/mihomo/component/dialer"
 	"github.com/metacubex/mihomo/component/keepalive"
 	"github.com/metacubex/mihomo/component/mptcp"
 
@@ -58,6 +60,11 @@ func (l ListenConfig) newListenConfig() *tfo.ListenConfig {
 			if err != nil {
 				return err
 			}
+		}
+		// Replies to clients on the local network must not enter Android's VPN. An accepted TCP connection
+		// already uses the network its client came from, and loopback is never routed into the VPN.
+		if addr, _ := netip.ParseAddrPort(address); dialer.DefaultSocketHook != nil && strings.HasPrefix(network, "udp") && !addr.Addr().IsLoopback() {
+			return dialer.DefaultSocketHook(network, address, c)
 		}
 		return nil
 	}
